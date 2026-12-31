@@ -1,0 +1,25 @@
+- group: 查询
+  list:
+    - icon: 记录
+      title: "#up UID"
+      desc: 查看up详情：昵称、等级、粉丝数，有直播间时附带直播状态
+    - icon: 问号
+      title: "#搜索up 关键词"
+      desc: 按昵称在B站搜索up，返回前5个
+- group: 推送（按群独立，空格可省）
+  list:
+    - icon: 树脂
+      title: "#订阅 UID<br/>#订阅 直播 UID"
+      desc: 检测up的B站动态并推送到本群，UID前可加类型过滤
+    - icon: 星辉
+      title: "#取消订阅 UID<br/>#取消订阅 直播 UID"
+      desc: 取消对应up的动态推送，类型去空则整条删除
+    - icon: 统计
+      title: "#推送列表"
+      desc: 查看本群已添加的up推送列表
+    - icon: 打卡
+      title: "#手动推送"
+      desc: 立即检查一次本群订阅并推送，不用等定时任务
+    - icon: 纠缠之缘
+      title: "#推送测试"
+      desc: 按订阅规则取全群最近5条动态，从早到晚推送，忽略时间窗与去重

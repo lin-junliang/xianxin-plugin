@@ -416,6 +416,10 @@ export default class Bilibili extends base {
 
     // 存放获取的所有动态 key为uid value为数组
     const dynamicList = {};
+    /** 同一轮里相同 up 只请求一次（多群订阅同一 up 时不再重复打接口） */
+    const fetched = new Map();
+    let fetchFailed = 0;
+
     for (let key in pushData) {
       const ups = pushData[key] || [];
       for (let up of ups) {
@@ -423,15 +427,45 @@ export default class Bilibili extends base {
           lastLiveStatusInfo[`${up.uid}`] = 0;
         }
 
-        const response = await this.getBilibiliDynamicInfo(up.uid);
+        let remote = fetched.get(up.uid);
 
-        if (response.ok) {
-          const res = await response.json();
-          if (res.code == 0) {
-            const dynamicData = res?.data?.items || [];
-            dynamicList[up.uid] = dynamicData;
+        if (!remote) {
+          remote = { ok: false, items: [] };
+
+          try {
+            const response = await this.getBilibiliDynamicInfo(up.uid);
+
+            if (response.ok) {
+              const res = await response.json();
+
+              if (res.code == 0) {
+                remote = { ok: true, items: res?.data?.items || [], code: 0 };
+              } else {
+                remote = { ok: false, items: [], code: res.code };
+              }
+            }
+          } catch (err) {
+            logger.error(
+              `[闲心插件] 拉取 ${up.uid} 动态失败：${err?.message || err}`,
+            );
           }
+
+          fetched.set(up.uid, remote);
+
+          if (!remote.ok || !remote.items.length) {
+            fetchFailed++;
+            logger.mark(
+              `[闲心插件] ${up.name || up.uid} 本轮没取到动态（code=${remote.code ?? "-"}）`,
+            );
+          }
+
+          await common.sleep(2000);
         }
+
+        if (remote.ok) {
+          dynamicList[up.uid] = remote.items;
+        }
+
         uidMap.set(up.uid, {
           groupIds: Array.from(
             new Set([
@@ -442,9 +476,13 @@ export default class Bilibili extends base {
           upName: up.name,
           type: up.type || [],
         });
-
-        await common.sleep(2000);
       }
+    }
+
+    if (fetchFailed) {
+      logger.mark(
+        `[闲心插件] 本轮共 ${fetched.size} 个up，其中 ${fetchFailed} 个拉取异常或返回空列表`,
+      );
     }
 
     let now = Date.now() / 1000;
@@ -558,6 +596,51 @@ export default class Bilibili extends base {
   //   return;
   // }
 
+  /**
+   * 取真实账号实例：Lain-plugin 把 global.Bot 换成了 Proxy，
+   * 直接调 proxy 上的 sendGroupMsg 会因内部 this.pickGroup 命中 Proxy 不变量检查而抛
+   * `'get' on proxy: property 'pickGroup' is a read-only and non-configurable ...`
+   */
+  realBot(bot) {
+    const g = global.Bot;
+    if (!g) return bot;
+    try {
+      if (bot && bot.uin && g[bot.uin]) return g[bot.uin];
+      if (g.uin && g[g.uin]) return g[g.uin];
+    } catch (err) {
+      logger.error(`[闲心插件] 获取账号实例失败：${err?.message || err}`);
+    }
+    return bot || g;
+  }
+
+  /**
+   * 发送群消息：失败重试一次，仍失败则返回 false。
+   * 调用方只有发送成功才写去重标记，避免发送失败也把动态吞掉（原本先写标记导致失败即永丢）。
+   */
+  async sendToGroup(bot, groupId, msg) {
+    const send = (b) => b.sendGroupMsg(Number(groupId), msg);
+    const real = this.realBot(bot);
+    try {
+      await send(real);
+      return true;
+    } catch (err) {
+      logger.error(
+        `群[${groupId}]推送失败：${err?.message || err?.toString?.() || err}`,
+      );
+      await common.sleep(3000);
+      try {
+        await send(real);
+        logger.mark(`群[${groupId}]重试推送成功`);
+        return true;
+      } catch (err2) {
+        logger.error(
+          `群[${groupId}]重试仍失败：${err2?.message || err2?.toString?.() || err2}`,
+        );
+        return false;
+      }
+    }
+  }
+
   async sendDynamic(groupId, upName, pushDynamicData, setData, skipCache = false) {
     const id_str = pushDynamicData.id_str;
 
@@ -567,12 +650,18 @@ export default class Bilibili extends base {
     }
 
     const bot = this.e?.bot || global.Bot;
+    const mark = () => {
+      if (!skipCache) {
+        redis.set(`${this.key}${groupId}:${id_str}`, "1", { EX: 3600 * 10 });
+      }
+    };
 
     if (!!setData.pushMsgMode) {
       const data = this.dynamicDataHandle(pushDynamicData);
       // 包含关键字不推送
       let banWords = eval(`/${setData.banWords.join("|")}/g`);
       if (new RegExp(banWords).test(`${data.data.title}${data.data.content}`)) {
+        mark();
         return "skip";
       }
 
@@ -585,15 +674,11 @@ export default class Bilibili extends base {
         };
       }
 
-      if (!skipCache) {
-        redis.set(`${this.key}${groupId}:${id_str}`, "1", { EX: 3600 * 10 });
-      }
-      await bot
-        .sendGroupMsg(Number(groupId), this[id_str].img)
-        .catch((err) => {
-          logger.error(`群[${groupId}]推送失败：${JSON.stringify(err)}`);
-          // this.pushAgain(Number(groupId), this[id_str].img);
-        });
+      const ok = await this.sendToGroup(bot, groupId, this[id_str].img);
+
+      if (!ok) return "fail";
+
+      mark();
       await common.sleep(1000);
       return "sent";
     } else {
@@ -617,7 +702,14 @@ export default class Bilibili extends base {
       if (new RegExp(banWords).test(dynamicMsg.join(""))) {
         return "skip";
       }
-      await bot.sendGroupMsg(Number(groupId), dynamicMsg);
+
+      const ok = await this.sendToGroup(bot, groupId, dynamicMsg);
+
+      if (!ok) {
+        await redis.del(`${this.key}${groupId}:${id_str}`);
+        return "fail";
+      }
+
       await common.sleep(1000);
       return "sent";
     }

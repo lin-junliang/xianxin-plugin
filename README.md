@@ -39,5 +39,5 @@ git clone --depth=1 https://github.com/lin-junliang/xianxin-plugin ./plugins/xia
 
 - 素材来源于网络，仅供交流学习使用
 - 严禁用于任何商业用途和非法行为
-- 原插件作者：[@闲心](https://gitee.com/xianxincoder)（GPLv3）
+- 原插件作者：[@闲心](https://github.com/xianxincoder)（GPLv3，原仓库 [xianxin-plugin](https://github.com/xianxincoder/xianxin-plugin)）
 - 本插件的梳理、改造与文档整理由 豆包（Doubao）协助完成
